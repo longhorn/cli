@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"path/filepath"
 
+	"github.com/pkg/errors"
+	"github.com/sirupsen/logrus"
 	"gopkg.in/yaml.v3"
 
 	"k8s.io/utils/ptr"
@@ -38,10 +40,15 @@ type GetterCmdOptions struct {
 	LonghornDataDirectory string
 	VolumeName            string
 	ReplicaName           string
+	DataEngine            string
 }
 
 // Init initializes the Getter.
 func (remote *Getter) Init() error {
+	if remote.DataEngine != "" && remote.DataEngine != consts.DataEngineV1 && remote.DataEngine != consts.DataEngineV2 {
+		return errors.Errorf("invalid data engine (--%s) %q", consts.CmdOptLonghornDataEngine, remote.DataEngine)
+	}
+
 	kubeClient, err := kubeutils.NewKubeClient("", remote.KubeConfigPath)
 	if err != nil {
 		return err
@@ -94,6 +101,17 @@ func (remote *Getter) Run() (string, error) {
 		for replicaName, replicaInfo := range resultMap.Replicas {
 			replicaCollections.Replicas[replicaName] = append(replicaCollections.Replicas[replicaName], replicaInfo...)
 		}
+
+		for node, message := range resultMap.Errors {
+			if replicaCollections.Errors == nil {
+				replicaCollections.Errors = map[string]string{}
+			}
+			replicaCollections.Errors[node] = message
+		}
+	}
+
+	if len(replicaCollections.Errors) > 0 {
+		logrus.Warn("Failed to retrieve the replicas on some nodes. See the errors in the result")
 	}
 
 	yamlData, err := yaml.Marshal(replicaCollections)
@@ -166,6 +184,10 @@ func (remote *Getter) newDaemonSet() *appsv1.DaemonSet {
 								{
 									Name:  consts.EnvLonghornDataDirectory,
 									Value: remote.LonghornDataDirectory,
+								},
+								{
+									Name:  consts.EnvLonghornDataEngine,
+									Value: remote.DataEngine,
 								},
 							},
 							SecurityContext: &corev1.SecurityContext{

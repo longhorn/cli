@@ -3,6 +3,7 @@ package longhorn
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 
 	"github.com/pkg/errors"
@@ -60,4 +61,17 @@ func GetDataDirectory(logger *logrus.Entry, hostDirectory, inputDataDirectory st
 	}
 
 	return dataDir, nil
+}
+
+// v2ReplicaNameRegex matches the v2 replica lvol name, which is the Replica CR name "<volume>-r-<8 characters>".
+var v2ReplicaNameRegex = regexp.MustCompile(`^(.+)-r-[a-zA-Z0-9]{8}$`)
+
+// GetVolumeNameFromV2ReplicaName returns the volume name of a v2 replica, or an empty string if the name
+// is not a v2 replica name.
+func GetVolumeNameFromV2ReplicaName(replicaName string) string {
+	matches := v2ReplicaNameRegex.FindStringSubmatch(replicaName)
+	if len(matches) != 2 {
+		return ""
+	}
+	return matches[1]
 }

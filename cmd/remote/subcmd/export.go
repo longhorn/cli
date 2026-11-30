@@ -11,6 +11,8 @@ import (
 	"github.com/longhorn/cli/pkg/remote/replica"
 	"github.com/longhorn/cli/pkg/types"
 	"github.com/longhorn/cli/pkg/utils"
+
+	utilslonghorn "github.com/longhorn/cli/pkg/utils/longhorn"
 )
 
 func NewCmdExport(globalOpts *types.GlobalCmdOptions) *cobra.Command {
@@ -37,13 +39,20 @@ It enables data recovery when Longhorn is unavailable, allowing you to access th
 
 To perform an export, provide the name of the replica data directory using the --name option.
 
-To find available replica data directory names, run:
+To export a v2 replica, including an orphaned one, specify --data-engine=v2 and provide the replica name (the Replica CR name) using the --name option.
+The v2 replica is exposed through NVMe/TCP by the SPDK target (spdk_tgt) of the v2 instance manager on the node, connected on the host,
+and its filesystem is mounted read-only to the target directory. The v2 instance manager must be running on the node.
+The replica is never modified: the device is set read-only, and a filesystem that was not cleanly unmounted is mounted
+without journal recovery, so the most recently written data may be missing.
+
+To find available replica data directory names (v1) and replica names (v2), run:
   $ longhornctl get replica
 
 After the export, you can access the exported data at the location specified in the output.
 
 To terminate the replica exporter and stop the replica export process, use the 'stop' subcommand with the original command. For example:
-  $ longhornctl export replica <options> stop`,
+  $ longhornctl export replica <options> stop
+For a v2 replica, stop forcibly detaches the exported directory even if it is still in use, so that the replica is always released.`,
 		Example: `$ longhornctl export replica --name=pvc-48a6457d-585e-423b-b530-bbc68a5f948a-0e2603a7 --target-dir=/tmp/export
 INFO[2024-07-16T17:26:53+08:00] Initializing replica exporter
 INFO[2024-07-16T17:26:53+08:00] Running replica exporter
@@ -61,7 +70,22 @@ INFO[2024-07-16T17:27:15+08:00] Completed replica exporter. Use 'longhornctl exp
 
 $ ssh user@10.0.2.123
 $ ls /tmp/export/pvc-48a6457d-585e-423b-b530-bbc68a5f948a
-lost+found`,
+lost+found
+
+$ longhornctl export replica --data-engine=v2 --name=test-1-r-b877a664 --target-dir=/tmp/export
+INFO[2025-09-15T13:27:43+08:00] Initializing replica exporter
+INFO[2025-09-15T13:27:43+08:00] Running replica exporter
+INFO[2025-09-15T13:27:58+08:00] Exported replica:
+ volumes:
+    test-1:
+        - replicas:
+            - node: ip-10-0-1-100
+              warn: cannot find replica test-1-r-b877a664 on this node.
+            - node: ip-10-0-1-181
+              warn: cannot find replica test-1-r-b877a664 on this node.
+            - node: ip-10-0-1-183
+              exportedDirectory: /tmp/export/test-1
+INFO[2025-09-15T13:27:58+08:00] Completed replica exporter. Use 'longhornctl export replica stop' to stop exporting replica.`,
 
 		PreRun: func(cmd *cobra.Command, args []string) {
 			replicaExporter.Image = globalOpts.Image
@@ -73,6 +97,10 @@ lost+found`,
 			replicaExporter.Namespace = globalOpts.Namespace
 
 			utils.CheckErr(replicaExporter.Validate())
+
+			if !cmd.Flags().Changed(consts.CmdOptLonghornDataEngine) && utilslonghorn.GetVolumeNameFromV2ReplicaName(replicaExporter.ReplicaName) != "" {
+				logrus.Warnf("Exporting %s as a v1 replica data directory. If it is a v2 replica, specify --%s=%s", replicaExporter.ReplicaName, consts.CmdOptLonghornDataEngine, consts.DataEngineV2)
+			}
 
 			logrus.Info("Initializing replica exporter")
 			if err := replicaExporter.Init(); err != nil {
@@ -104,8 +132,9 @@ lost+found`,
 	// having to remove the irrelevant (--<option> <value>) option flags.
 	// Note: cmd.PersistentFlags() is not used because the options won't display
 	// in this command's help menu.
-	cmd.Flags().StringVar(&replicaExporter.EngineImage, consts.CmdOptLonghornEngineImage, consts.ImageEngine, "Engine image to use to create volume from the replica.")
-	cmd.Flags().StringVar(&replicaExporter.ReplicaName, consts.CmdOptName, "", fmt.Sprintf("Specify the replica directory name to export. The replica data directory name is not the same as the Kubernetes Replica custom resource (CR) object name. To retrieve the replica directory name, use '%s %s %s'.", consts.CmdLonghornctlRemote, consts.SubCmdGet, consts.SubCmdReplica))
+	cmd.Flags().StringVar(&replicaExporter.EngineImage, consts.CmdOptLonghornEngineImage, consts.ImageEngine, "Engine image to use to create volume from the v1 replica.")
+	cmd.Flags().StringVar(&replicaExporter.ReplicaName, consts.CmdOptName, "", fmt.Sprintf("Specify the replica directory name (v1) or the replica name (v2) to export. The v1 replica data directory name is not the same as the Kubernetes Replica custom resource (CR) object name. To retrieve the replica name, use '%s %s %s'.", consts.CmdLonghornctlRemote, consts.SubCmdGet, consts.SubCmdReplica))
+	cmd.Flags().StringVar(&replicaExporter.DataEngine, consts.CmdOptLonghornDataEngine, consts.DataEngineV1, fmt.Sprintf("Specify the data engine (%s or %s) of the replica to export.", consts.DataEngineV1, consts.DataEngineV2))
 	cmd.Flags().StringVar(&replicaExporter.LonghornDataDirectory, consts.CmdOptLonghornDataDirectory, "/var/lib/longhorn", "Specify the Longhorn data directory. If not provided, the default will be attempted, or it will fall back to the directory of longhorn-disk.cfg.")
 	cmd.Flags().StringVar(&replicaExporter.HostTargetDirectory, consts.CmdOptTargetDirectory, "", "Target directory on the host machine where the exported data will be mounted.")
 
@@ -151,6 +180,7 @@ INFO[2024-07-16T17:29:14+08:00] Successfully stopped exporting replica`,
 	// without having to remove the irrelevant option flags.
 	utils.SetFlagHidden(cmd, consts.CmdOptLonghornEngineImage)
 	utils.SetFlagHidden(cmd, consts.CmdOptName)
+	utils.SetFlagHidden(cmd, consts.CmdOptLonghornDataEngine)
 	utils.SetFlagHidden(cmd, consts.CmdOptLonghornDataDirectory)
 	utils.SetFlagHidden(cmd, consts.CmdOptTargetDirectory)
 
