@@ -250,8 +250,10 @@ github.com/longhorn/go-common-libs/sync
 github.com/longhorn/go-common-libs/sys
 github.com/longhorn/go-common-libs/types
 github.com/longhorn/go-common-libs/utils
-# github.com/longhorn/go-spdk-helper v0.9.0
-## explicit; go 1.25.10
+# github.com/longhorn/go-spdk-helper v0.16.0
+## explicit; go 1.26.0
+github.com/longhorn/go-spdk-helper/pkg/jsonrpc
+github.com/longhorn/go-spdk-helper/pkg/spdk/types
 github.com/longhorn/go-spdk-helper/pkg/types
 github.com/longhorn/go-spdk-helper/pkg/util
 # github.com/longhorn/longhorn-engine v1.13.0-rc2
@@ -408,8 +410,6 @@ go.yaml.in/yaml/v2
 # go.yaml.in/yaml/v3 v3.0.5
 ## explicit; go 1.16
 go.yaml.in/yaml/v3
-# go.yaml.in/yaml/v4 v4.0.0
-## explicit; go 1.18
 # golang.org/x/crypto v0.59.0
 ## explicit; go 1.26.0
 golang.org/x/crypto/blowfish
