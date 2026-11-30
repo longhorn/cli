@@ -1,10 +1,13 @@
 package replica
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/pkg/errors"
 	"github.com/sirupsen/logrus"
@@ -12,16 +15,20 @@ import (
 	lhmgrutil "github.com/longhorn/longhorn-manager/util"
 
 	commonio "github.com/longhorn/go-common-libs/io"
+	commonlonghorn "github.com/longhorn/go-common-libs/longhorn"
 	commontypes "github.com/longhorn/go-common-libs/types"
 
 	"github.com/longhorn/cli/pkg/consts"
-	remote "github.com/longhorn/cli/pkg/remote/replica"
 	"github.com/longhorn/cli/pkg/types"
 	"github.com/longhorn/cli/pkg/utils"
+
+	remote "github.com/longhorn/cli/pkg/remote/replica"
 	utilslonghorn "github.com/longhorn/cli/pkg/utils/longhorn"
 )
 
 // Getter provide functions for the replica getter.
+// The v1 replicas are collected from the replica directories in the Longhorn data directory, and the
+// v2 replicas are collected from the lvols of the spdk_tgt running in the v2 instance manager.
 type Getter struct {
 	remote.GetterCmdOptions
 
@@ -32,6 +39,8 @@ type Getter struct {
 
 	replicasDirectory string
 	replicaNames      []string
+	skipV1            bool
+	procDirectory     string
 
 	collection types.ReplicaCollection
 }
@@ -46,8 +55,25 @@ func (local *Getter) Init() error {
 		local.logger = logrus.WithField("output", "stdout")
 	}
 
+	local.collection.Replicas = make(map[string][]*types.ReplicaInfo)
+
+	switch local.DataEngine {
+	case "", consts.DataEngineV1:
+	case consts.DataEngineV2:
+		// The Longhorn data directory is only required for v1 replicas.
+		return nil
+	default:
+		return errors.Errorf("invalid data engine %q", local.DataEngine)
+	}
+
 	local.LonghornDataDirectory, err = utilslonghorn.GetDataDirectory(local.logger, consts.VolumeMountHostDirectory, local.LonghornDataDirectory)
 	if err != nil {
+		if local.DataEngine == "" {
+			// Nodes with only v2 disks may not have the Longhorn data directory.
+			local.addError(errors.Wrap(err, "failed to get Longhorn data directory, skipping v1 replicas"))
+			local.skipV1 = true
+			return nil
+		}
 		return errors.Wrap(err, "failed to get Longhorn data directory")
 	}
 
@@ -55,13 +81,28 @@ func (local *Getter) Init() error {
 
 	local.replicasDirectory = filepath.Join(local.LonghornDataDirectory, "replicas")
 
-	local.collection.Replicas = make(map[string][]*types.ReplicaInfo)
-
 	return nil
 }
 
 // Run collects the replica information and outputs the result to stdout or a file.
 func (local *Getter) Run() error {
+	if (local.DataEngine == "" || local.DataEngine == consts.DataEngineV1) && !local.skipV1 {
+		if err := local.collectV1Replicas(); err != nil {
+			if local.DataEngine == consts.DataEngineV1 {
+				return err
+			}
+			local.addError(errors.Wrap(err, "failed to get v1 replicas"))
+		}
+	}
+
+	if local.DataEngine == "" || local.DataEngine == consts.DataEngineV2 {
+		local.collectV2Replicas()
+	}
+
+	return nil
+}
+
+func (local *Getter) collectV1Replicas() error {
 	var err error
 
 	local.replicaNames, err = local.getReplicaNamesInDirectory()
@@ -83,6 +124,121 @@ func (local *Getter) Run() error {
 	}
 
 	return nil
+}
+
+// collectV2Replicas collects the v2 replicas, including the orphaned ones, from the spdk_tgt processes
+// running on the node. Failures are reported in the errors of the result rather than returned, so that
+// the other replicas are still reported.
+func (local *Getter) collectV2Replicas() {
+	pids, err := findSpdkTargetPIDs(local.getProcDirectory())
+	if err != nil {
+		local.addError(errors.Wrap(err, "failed to find spdk_tgt processes"))
+		return
+	}
+	if len(pids) == 0 {
+		local.logger.Debug("No spdk_tgt process found, skipping v2 replicas")
+		return
+	}
+
+	for _, pid := range pids {
+		if err := local.collectV2ReplicasFromSpdkTarget(pid); err != nil {
+			local.addError(errors.Wrapf(err, "failed to get v2 replicas from spdk_tgt (pid %d)", pid))
+		}
+	}
+}
+
+func (local *Getter) getProcDirectory() string {
+	if local.procDirectory == "" {
+		return commontypes.HostProcDirectory
+	}
+	return local.procDirectory
+}
+
+// addError records the error of this node in the result.
+func (local *Getter) addError(err error) {
+	local.logger.WithError(err).Warn("Failed to get replicas")
+
+	node := local.CurrentNodeID
+	if node == "" {
+		node, _ = os.Hostname()
+	}
+	if local.collection.Errors == nil {
+		local.collection.Errors = map[string]string{}
+	}
+	if existing := local.collection.Errors[node]; existing != "" {
+		local.collection.Errors[node] = existing + "; " + err.Error()
+	} else {
+		local.collection.Errors[node] = err.Error()
+	}
+}
+
+func (local *Getter) collectV2ReplicasFromSpdkTarget(pid int) error {
+	target, err := newSpdkTarget(context.Background(), local.getProcDirectory(), pid, time.Time{})
+	if err != nil {
+		return err
+	}
+	defer target.Close()
+
+	lvols, err := target.getReplicaLvols()
+	if err != nil {
+		return err
+	}
+
+	subsystems, err := target.getSubsystems()
+	if err != nil {
+		return errors.Wrap(err, "failed to get NVMe-oF subsystems")
+	}
+
+	for replicaName, lvol := range lvols {
+		isInUse := isLvolInUse(lvol, subsystems)
+		local.addV2Replica(replicaName, &types.ReplicaInfo{
+			DiskName: getDiskNameFromLvol(lvol),
+			Size:     lvol.NumBlocks * uint64(lvol.BlockSize),
+			IsInUse:  &isInUse,
+		})
+	}
+
+	// Report the degraded replicas, which have no bdev, with an error instead of omitting them.
+	degradedLvols, err := target.getDegradedReplicaLvols()
+	if err != nil {
+		return errors.Wrap(err, "failed to get degraded replicas")
+	}
+
+	for replicaName, lvol := range degradedLvols {
+		if _, ok := lvols[replicaName]; ok {
+			continue
+		}
+		local.addV2Replica(replicaName, &types.ReplicaInfo{
+			DiskName: lvol.Lvs.Name,
+			Error:    fmt.Sprintf("replica %s is degraded and cannot be exported", replicaName),
+		})
+	}
+
+	return nil
+}
+
+// addV2Replica adds the v2 replica to the result if it matches the requested replica and volume names.
+func (local *Getter) addV2Replica(replicaName string, replicaInfo *types.ReplicaInfo) {
+	if local.ReplicaName != "" && local.ReplicaName != replicaName {
+		return
+	}
+
+	volumeName, err := commonlonghorn.GetVolumeNameFromReplicaCRName(replicaName)
+	if err != nil {
+		// Not expected, since only the lvols with a valid replica name are collected.
+		local.addError(err)
+		return
+	}
+	if local.VolumeName != "" && local.VolumeName != volumeName {
+		return
+	}
+
+	local.logger.Infof("Getting v2 replica info for %s", replicaName)
+
+	replicaInfo.Node = local.CurrentNodeID
+	replicaInfo.DataEngine = consts.DataEngineV2
+	replicaInfo.VolumeName = volumeName
+	local.collection.Replicas[replicaName] = append(local.collection.Replicas[replicaName], replicaInfo)
 }
 
 // Output converts the collection to JSON and output to stdout or the output file.
@@ -109,6 +265,16 @@ func (local *Getter) getReplicaNamesInDirectory() ([]string, error) {
 	if local.ReplicaName != "" {
 		log = log.WithField("replica", local.ReplicaName)
 	}
+
+	if _, err := os.Stat(replicasDirectory); err != nil {
+		// A disk without any replica yet, or a node with only v2 disks, has no replicas directory.
+		if os.IsNotExist(err) {
+			log.Debugf("Replicas directory %s does not exist, skipping v1 replicas", replicasDirectory)
+			return nil, nil
+		}
+		return nil, errors.Wrapf(err, "failed to check replicas directory %s", replicasDirectory)
+	}
+
 	log.Infof("Searching for replicas in %s", replicasDirectory)
 
 	filePaths, err := commonio.FindFiles(replicasDirectory, "", 1)
@@ -157,6 +323,7 @@ func (local *Getter) getReplicaInfo(replicaName string) (replicaInfo *types.Repl
 
 	replicaInfo = &types.ReplicaInfo{}
 	replicaInfo.Node = local.CurrentNodeID
+	replicaInfo.DataEngine = consts.DataEngineV1
 
 	replicaDirectory := filepath.Join(local.replicasDirectory, replicaName)
 	replicaInfo.Directory = strings.TrimPrefix(replicaDirectory, consts.VolumeMountHostDirectory)
