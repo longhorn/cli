@@ -12,9 +12,11 @@ const (
 	EnvOutputFilePath = "OUTPUT_FILE_PATH"
 
 	EnvLonghornDataDirectory = "LONGHORN_DATA_DIRECTORY"
+	EnvLonghornDataEngine    = "DATA_ENGINE"
 	EnvLonghornNamespace     = "LONGHORN_NAMESPACE"
 	EnvLonghornReplicaName   = "REPLICA_NAME"
 	EnvLonghornVolumeName    = "VOLUME_NAME"
+	EnvTargetDirectory       = "TARGET_DIRECTORY"
 )
 
 // SPDK related environment variables

@@ -50,6 +50,7 @@ const (
 const (
 	FileNamePreStopScript = "pre-stop.sh"
 	FileNameOutputJSON    = "output.json"
+	FileNameReady         = "ready"
 )
 
 const (

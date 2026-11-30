@@ -42,6 +42,7 @@ const (
 	CmdOptOperatingSystem = "operating-system"
 	CmdOptOutput          = "output"
 	CmdOptOutputFile      = "output-file"
+	CmdOptReadyFile       = "ready-file"
 	CmdOptTargetDirectory = "target-dir"
 	CmdOptUpdatePackages  = "update-packages"
 	CmdOptNodeSelector    = "node-selector"
@@ -60,6 +61,7 @@ const (
 
 	// Longhorn options
 	CmdOptLonghornDataDirectory = "data-dir"
+	CmdOptLonghornDataEngine    = "data-engine"
 	CmdOptLonghornEngineImage   = "engine-image"
 	CmdOptLonghornNamespace     = "longhorn-namespace"
 	CmdOptLonghornVolumeName    = "volume-name"
