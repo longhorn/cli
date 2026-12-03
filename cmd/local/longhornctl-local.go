@@ -8,11 +8,12 @@ import (
 
 	"k8s.io/kubectl/pkg/util/templates"
 
-	localsubcmd "github.com/longhorn/cli/cmd/local/subcmd"
-	remotesubcmd "github.com/longhorn/cli/cmd/remote/subcmd"
 	"github.com/longhorn/cli/pkg/consts"
 	"github.com/longhorn/cli/pkg/types"
 	"github.com/longhorn/cli/pkg/utils"
+
+	localsubcmd "github.com/longhorn/cli/cmd/local/subcmd"
+	remotesubcmd "github.com/longhorn/cli/cmd/remote/subcmd"
 )
 
 func main() {
@@ -52,6 +53,7 @@ func newCmdLonghornctlLocal() *cobra.Command {
 			Message: "Operation Commands:",
 			Commands: []*cobra.Command{
 				localsubcmd.NewCmdTrim(globalOpts),
+				localsubcmd.NewCmdExport(globalOpts),
 				localsubcmd.NewCmdRecover(globalOpts),
 			},
 		},

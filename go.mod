@@ -5,6 +5,7 @@ go 1.27.0
 require (
 	github.com/dustin/go-humanize v1.1.0
 	github.com/longhorn/go-common-libs v0.0.0-20261114062950-d3ec8b4403d1
+	github.com/longhorn/go-spdk-helper v0.16.0
 	github.com/longhorn/longhorn-engine v1.13.0-rc2
 	github.com/longhorn/longhorn-manager v1.12.1
 	github.com/longhorn/sparse-tools v0.0.0-20261022004111-a7caacc40965
@@ -15,7 +16,6 @@ require (
 	github.com/spf13/cobra v1.10.2
 	github.com/stretchr/testify v1.12.1
 	go.yaml.in/yaml/v3 v3.0.5
-	go.yaml.in/yaml/v4 v4.0.0
 	golang.org/x/sys v0.50.0
 	gopkg.in/yaml.v3 v3.0.1
 	k8s.io/api v0.37.2
@@ -82,7 +82,6 @@ require (
 	github.com/kr/pretty v0.3.1 // indirect
 	github.com/kr/text v0.2.0 // indirect
 	github.com/liggitt/tabwriter v0.0.0-20181228230101-89fcab3d43de // indirect
-	github.com/longhorn/go-spdk-helper v0.9.0 // indirect
 	github.com/longhorn/types v0.0.0-20260810232958-141f76734364 // indirect
 	github.com/lufia/plan9stats v0.0.0-20251013123823-9fd1530e3ec3 // indirect
 	github.com/lxzan/gws v1.8.9 // indirect

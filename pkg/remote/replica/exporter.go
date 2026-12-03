@@ -24,6 +24,7 @@ import (
 	"github.com/longhorn/cli/pkg/utils"
 
 	kubeutils "github.com/longhorn/cli/pkg/utils/kubernetes"
+	utilslonghorn "github.com/longhorn/cli/pkg/utils/longhorn"
 )
 
 // Exporter provide functions for the replica exporter.
@@ -45,6 +46,7 @@ type ExporterCmdOptions struct {
 	ReplicaName           string
 	LonghornDataDirectory string
 	HostTargetDirectory   string
+	DataEngine            string
 }
 
 // Validate validates the command options.
@@ -53,12 +55,25 @@ func (remote *Exporter) Validate() error {
 		return errors.New("Replica name (--name) is required")
 	}
 
-	if remote.EngineImage == "" {
-		return errors.New("Engine image (--engine-image) is required")
+	switch remote.DataEngine {
+	case consts.DataEngineV1:
+		if remote.EngineImage == "" {
+			return errors.New("Engine image (--engine-image) is required")
+		}
+	case consts.DataEngineV2:
+		if utilslonghorn.GetVolumeNameFromV2ReplicaName(remote.ReplicaName) == "" {
+			return errors.Errorf("Invalid v2 replica name %s", remote.ReplicaName)
+		}
+	default:
+		return errors.Errorf("Invalid data engine (--%s) %q", consts.CmdOptLonghornDataEngine, remote.DataEngine)
 	}
 
 	if remote.HostTargetDirectory == "" {
 		return errors.New("Host target directory (--target-dir) is required")
+	}
+
+	if !filepath.IsAbs(remote.HostTargetDirectory) {
+		return errors.Errorf("Host target directory (--target-dir) %s must be an absolute path", remote.HostTargetDirectory)
 	}
 
 	return nil
@@ -76,9 +91,13 @@ func (remote *Exporter) Init() error {
 
 	// Not required for cleanup
 	if remote.ReplicaName != "" {
-		remote.volumeName, err = commonlonghorn.GetVolumeNameFromReplicaDataDirectoryName(remote.ReplicaName)
-		if err != nil {
-			return err
+		if remote.DataEngine == consts.DataEngineV2 {
+			remote.volumeName = utilslonghorn.GetVolumeNameFromV2ReplicaName(remote.ReplicaName)
+		} else {
+			remote.volumeName, err = commonlonghorn.GetVolumeNameFromReplicaDataDirectoryName(remote.ReplicaName)
+			if err != nil {
+				return err
+			}
 		}
 	}
 
@@ -89,6 +108,10 @@ func (remote *Exporter) Init() error {
 // It ensures the init container completes and the engine container is ready
 // before collecting volume information and returning it as a YAML string.
 func (remote *Exporter) Run() (string, error) {
+	if remote.DataEngine == consts.DataEngineV2 {
+		return remote.runV2()
+	}
+
 	newConfigMap := remote.newConfigMapForSimpleLonghorn()
 	configMap, err := commonkube.GetConfigMap(remote.kubeClient, newConfigMap.Namespace, newConfigMap.Name)
 	if err == nil {
@@ -131,6 +154,43 @@ func (remote *Exporter) Run() (string, error) {
 		return "", err
 	}
 
+	return remote.collectExportResult(daemonSet, podCollections)
+}
+
+// runV2 creates the DaemonSet for exporting a v2 replica. Each pod runs the local replica exporter, which exposes
+// the replica from the spdk_tgt of the v2 instance manager and mounts it if the replica is on the node.
+func (remote *Exporter) runV2() (string, error) {
+	newDaemonSet, err := kubeutils.PrepareDaemonSet(remote.newDaemonSetForV2(), remote.kubeClient, remote.NodeSelector, remote.ImagePullSecret, remote.Tolerations)
+	if err != nil {
+		return "", err
+	}
+	daemonSet, err := commonkube.GetDaemonSet(remote.kubeClient, newDaemonSet.Namespace, newDaemonSet.Name)
+	if err == nil {
+		return "", errors.Errorf("DaemonSet %v already exists", daemonSet.Name)
+	} else if !apierrors.IsNotFound(err) {
+		return "", err
+	}
+	daemonSet, err = commonkube.CreateDaemonSet(remote.kubeClient, newDaemonSet)
+	if err != nil {
+		return "", err
+	}
+
+	err = kubeutils.MonitorDaemonSetContainer(remote.kubeClient, daemonSet, consts.ContainerName, kubeutils.WaitForDaemonSetContainersReady, ptr.To(consts.ContainerConditionMaxTolerationMedium))
+	if err != nil {
+		return "", err
+	}
+
+	podCollections, err := kubeutils.GetDaemonSetPodCollections(remote.kubeClient, daemonSet, consts.ContainerName, false, false, nil)
+	if err != nil {
+		return "", err
+	}
+
+	return remote.collectExportResult(daemonSet, podCollections)
+}
+
+// collectExportResult collects the export result of each node from the last lines of the pod logs,
+// and returns it as a YAML string.
+func (remote *Exporter) collectExportResult(daemonSet *appsv1.DaemonSet, podCollections *types.PodCollections) (string, error) {
 	replicaExportedDirectory := filepath.Join(remote.HostTargetDirectory, remote.volumeName)
 
 	volumeInfo := &types.VolumeInfo{
@@ -435,6 +495,10 @@ func (remote *Exporter) newDaemonSet() *appsv1.DaemonSet {
 									Name:  consts.EnvLonghornDataDirectory,
 									Value: remote.LonghornDataDirectory,
 								},
+								{
+									Name:  consts.EnvLonghornDataEngine,
+									Value: consts.DataEngineV1,
+								},
 							},
 							SecurityContext: &corev1.SecurityContext{
 								Privileged: ptr.To(true),
@@ -558,6 +622,95 @@ func (remote *Exporter) newDaemonSet() *appsv1.DaemonSet {
 							VolumeSource: corev1.VolumeSource{
 								HostPath: &corev1.HostPathVolumeSource{
 									Path: filepath.Join(remote.LonghornDataDirectory, "replicas", remote.ReplicaName),
+								},
+							},
+						},
+					},
+				},
+			},
+			UpdateStrategy: appsv1.DaemonSetUpdateStrategy{
+				Type: appsv1.RollingUpdateDaemonSetStrategyType,
+			},
+		},
+	}
+}
+
+// newDaemonSetForV2 prepares the DaemonSet for the v2 replica exporter.
+func (remote *Exporter) newDaemonSetForV2() *appsv1.DaemonSet {
+	readyFilePath := filepath.Join("/tmp", consts.FileNameReady)
+	return &appsv1.DaemonSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      remote.appName,
+			Namespace: remote.Namespace,
+			Labels: map[string]string{
+				"app": remote.appName,
+			},
+		},
+		Spec: appsv1.DaemonSetSpec{
+			Selector: &metav1.LabelSelector{
+				MatchLabels: map[string]string{
+					"app": remote.appName,
+				},
+			},
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{
+					Labels: map[string]string{
+						"app": remote.appName,
+					},
+				},
+				Spec: corev1.PodSpec{
+					TerminationGracePeriodSeconds: ptr.To(int64(consts.ReplicaExportTerminationGracePeriodSeconds)),
+					Containers: []corev1.Container{
+						{
+							Name:  consts.ContainerName,
+							Image: utils.BuildImageName(remote.Image, remote.ImageRegistry),
+							Command: []string{
+								consts.CmdLonghornctlLocal, consts.SubCmdExport, consts.SubCmdReplica,
+								"--" + consts.CmdOptReadyFile, readyFilePath,
+							},
+							Env: []corev1.EnvVar{
+								{
+									Name:  consts.EnvLogLevel,
+									Value: remote.LogLevel,
+								},
+								{
+									Name:  consts.EnvLonghornReplicaName,
+									Value: remote.ReplicaName,
+								},
+								{
+									Name:  consts.EnvTargetDirectory,
+									Value: remote.HostTargetDirectory,
+								},
+							},
+							SecurityContext: &corev1.SecurityContext{
+								Privileged: ptr.To(true),
+							},
+							VolumeMounts: []corev1.VolumeMount{
+								{
+									Name:      consts.VolumeMountHostName,
+									MountPath: consts.VolumeMountHostDirectory,
+									ReadOnly:  true,
+								},
+							},
+							ReadinessProbe: &corev1.Probe{
+								ProbeHandler: corev1.ProbeHandler{
+									Exec: &corev1.ExecAction{
+										Command: []string{"cat", readyFilePath},
+									},
+								},
+								PeriodSeconds:    5,
+								TimeoutSeconds:   5,
+								SuccessThreshold: 1,
+								FailureThreshold: 3,
+							},
+						},
+					},
+					Volumes: []corev1.Volume{
+						{
+							Name: consts.VolumeMountHostName,
+							VolumeSource: corev1.VolumeSource{
+								HostPath: &corev1.HostPathVolumeSource{
+									Path: "/",
 								},
 							},
 						},

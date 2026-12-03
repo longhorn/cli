@@ -1,6 +1,8 @@
 package subcmd
 
 import (
+	"fmt"
+
 	"github.com/pkg/errors"
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
@@ -31,12 +33,19 @@ func newCmdGetReplica(globalOpts *types.GlobalCmdOptions) *cobra.Command {
 		Use:   consts.SubCmdReplica,
 		Short: "Retrieve Longhorn replica information",
 		Long: `This command retrieves detailed information about Longhorn replicas, which is useful for troubleshooting and understanding their state.
-The information is presented by the replica data directory names, not the actual Custom Resource (CR) names.
+The v1 replica information is presented by the replica data directory names, not the actual Custom Resource (CR) names.
+The v2 replica information is presented by the replica lvol names, which are the same as the Replica CR names.
 
-By default, this command retrieves information for all Longhorn replicas in the data directory.
+By default, this command retrieves information for all Longhorn replicas.
 You can narrow down the results by using the following options:
-- --name: Specify the Longhorn replica data directory name to retrieve details for a specific replica.
-- --volume-name: Filter replicas by the volume they belong to.`,
+- --name: Specify the replica data directory name (v1) or the replica name (v2) to retrieve details for a specific replica.
+- --volume-name: Filter replicas by the volume they belong to.
+- --data-engine: Filter replicas by the data engine (v1 or v2).
+
+The v1 replicas are retrieved from the replica directories in the Longhorn data directory.
+The v2 replicas, including the orphaned ones, are retrieved from the SPDK target (spdk_tgt) running in the v2 instance manager on each node.
+The v2 instance manager must be running on the node to retrieve its v2 replicas.
+If the replicas on a node cannot be completely retrieved, the error is reported under errors in the result.`,
 		Example: `$ longhornctl get replica
 INFO[2024-07-16T17:23:47+08:00] Initializing replica getter
 INFO[2024-07-16T17:23:47+08:00] Cleaning up replica getter
@@ -45,6 +54,7 @@ INFO[2024-07-16T17:23:51+08:00] Retrieved replica information:
  replicas:
     pvc-48a6457d-585e-423b-b530-bbc68a5f948a-0e2603a7:
         - node: ip-10-0-2-123
+          dataEngine: v1
           directory: /var/lib/longhorn/replicas/pvc-48a6457d-585e-423b-b530-bbc68a5f948a-0e2603a7
           isInUse: true
           volumeName: pvc-48a6457d-585e-423b-b530-bbc68a5f948a
@@ -58,6 +68,13 @@ INFO[2024-07-16T17:23:51+08:00] Retrieved replica information:
             sectorsize: 512
             backingfilepath: ""
             backingfile: null
+    test-1-r-b877a664:
+        - node: ip-10-0-2-123
+          dataEngine: v2
+          diskName: block-disk
+          size: 1073741824
+          isInUse: false
+          volumeName: test-1
 INFO[2024-07-16T17:23:51+08:00] Cleaning up replica getter
 INFO[2024-07-16T17:23:51+08:00] Completed replica getter`,
 
@@ -106,6 +123,7 @@ INFO[2024-07-16T17:23:51+08:00] Completed replica getter`,
 	cmd.Flags().StringVar(&replicaGetter.ReplicaName, consts.CmdOptName, "", "Specify the name of the replica to retrieve information.")
 	cmd.Flags().StringVar(&replicaGetter.VolumeName, consts.CmdOptLonghornVolumeName, "", "Specify the name of the volume to retrieve replica information.")
 	cmd.Flags().StringVar(&replicaGetter.LonghornDataDirectory, consts.CmdOptLonghornDataDirectory, "/var/lib/longhorn", "Specify the Longhorn data directory. If not provided, the default will be attempted, or it will fall back to the directory of longhorn-disk.cfg.")
+	cmd.Flags().StringVar(&replicaGetter.DataEngine, consts.CmdOptLonghornDataEngine, "", fmt.Sprintf("Specify the data engine (%s or %s) of the replicas to retrieve information. If not provided, replicas of all data engines are retrieved.", consts.DataEngineV1, consts.DataEngineV2))
 
 	return cmd
 }
