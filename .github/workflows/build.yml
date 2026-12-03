@@ -171,8 +171,11 @@ jobs:
       env:
         IMAGE_REF: ${{ steps.sign.outputs.image_ref }}
         IDENTITY: ${{ github.server_url }}/${{ github.workflow_ref }}
+      # Docker Hub lists a new OCI referrer only after a delay, so cosign
+      # reports "no signatures found" until the signature shows up: retry
+      # for up to about 3 minutes.
       run: |
-        for attempt in 1 2 3; do
+        for attempt in $(seq 1 12); do
           if cosign verify \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com \
             --certificate-identity "${IDENTITY}" \
@@ -181,10 +184,10 @@ jobs:
             exit 0
           fi
 
-          if [[ "${attempt}" == 3 ]]; then
+          if [[ "${attempt}" == 12 ]]; then
             echo "Failed to verify the signature of ${IMAGE_REF}" >&2
             exit 1
           fi
 
-          sleep 10
+          sleep 15
         done
