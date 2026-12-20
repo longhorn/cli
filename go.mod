@@ -9,15 +9,14 @@ require (
 	github.com/longhorn/longhorn-engine v1.13.0-rc2
 	github.com/longhorn/longhorn-manager v1.12.1
 	github.com/longhorn/sparse-tools v0.0.0-20261022004111-a7caacc40965
-	github.com/moby/sys/mountinfo v0.7.3
+	github.com/moby/sys/mountinfo v0.7.4
 	github.com/otiai10/copy v1.14.1
 	github.com/pkg/errors v0.9.1
 	github.com/rancher/go-fibmap v0.0.0-20160418233256-5fc9f8c1ed47
 	github.com/sirupsen/logrus v1.10.2
 	github.com/spf13/cobra v1.10.2
 	github.com/stretchr/testify v1.12.1
-	go.yaml.in/yaml/v3 v3.0.5
-	go.yaml.in/yaml/v4 v4.0.0
+	go.yaml.in/yaml/v3 v3.0.6
 	golang.org/x/sys v0.50.0
 	gopkg.in/yaml.v3 v3.0.1
 	k8s.io/api v0.37.3
