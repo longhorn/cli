@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1.29.0@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
-FROM registry.suse.com/bci/golang:1.27@sha256:3c8345f4486082389f8ec0f7a827cf8eaf3a0f826a9590f818f898df8e432fac AS app_builder
+FROM registry.suse.com/bci/golang:1.27@sha256:ad10fed5242e70ffca7ef344dd57ac075634522ad729c1acb726c5a20bcff759 AS app_builder
 
 WORKDIR /app
 
@@ -13,7 +13,7 @@ RUN chmod +x /app/scripts/build
 RUN /app/scripts/build
 
 
-FROM registry.suse.com/bci/golang:1.27@sha256:3c8345f4486082389f8ec0f7a827cf8eaf3a0f826a9590f818f898df8e432fac AS spdk_builder
+FROM registry.suse.com/bci/golang:1.27@sha256:ad10fed5242e70ffca7ef344dd57ac075634522ad729c1acb726c5a20bcff759 AS spdk_builder
 
 ARG ARCH=amd64
 
@@ -27,7 +27,7 @@ RUN cd /usr/src && \
     git checkout ${SPDK_COMMIT_ID} && \
     rm -rf .git
 
-FROM registry.suse.com/bci/bci-base:15.7@sha256:b2164816036d3c6529c5e15ee498144d051a9261fc3c7282226e9c290c2009fc AS release
+FROM registry.suse.com/bci/bci-base:15.7@sha256:cabd2cbf00e74f2ea9018117f328f3c884d7104900cc549965c030b62b97569a AS release
 
 ARG TARGETPLATFORM
 RUN if [ "$TARGETPLATFORM" != "linux/amd64" ] && [ "$TARGETPLATFORM" != "linux/arm64" ]; then \
